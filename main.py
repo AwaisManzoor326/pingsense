@@ -1,3 +1,4 @@
+import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
@@ -7,7 +8,8 @@ from pydantic import Field as InputField
 from sqlmodel import Field, Session, SQLModel, create_engine, select
 
 engine = create_engine(
-    "sqlite:///pingsense.db", connect_args={"check_same_thread": False}
+    os.getenv("DATABASE_URL", "sqlite:///pingsense.db"),
+    connect_args={"check_same_thread": False}
 )
 
 
