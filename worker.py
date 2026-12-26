@@ -1,3 +1,5 @@
+import os
+import sys
 import time
 
 import httpx
@@ -42,30 +44,77 @@ def expired(limit):
     return limit is not None and limit.until.replace(tzinfo=None) < now().replace(tzinfo=None)
 
 
-def run_once():
+def active_targets():
     with Session(engine) as session:
-        targets = [
+        return [
             (m.id, m.name, m.url)
             for m in session.exec(select(Monitor)).all()
             if not expired(session.get(MonitorLimit, m.id))
         ]
-    for monitor_id, name, url in targets:
-        check = check_url(monitor_id, url)
-        with Session(engine) as session:
-            if not session.get(Monitor, monitor_id):
-                continue  # deleted while we were checking
-            print(name, check.status_code, check.error or "OK")
-            session.add(check)
-            session.commit()
-            update_incident(session, monitor_id)
-            session.commit()
+
+
+def check_one(monitor_id):
+    with Session(engine) as session:
+        monitor = session.get(Monitor, monitor_id)
+        if not monitor:
+            return
+        name, url = monitor.name, monitor.url
+    check = check_url(monitor_id, url)
+    with Session(engine) as session:
+        if not session.get(Monitor, monitor_id):
+            return  # deleted while we were checking
+        print(name, check.status_code, check.error or "OK", flush=True)
+        session.add(check)
+        session.commit()
+        update_incident(session, monitor_id)
+        session.commit()
+
+
+def run_once():
+    """Single process mode, without a queue."""
+    for monitor_id, _, _ in active_targets():
+        check_one(monitor_id)
+
+
+def schedule_once(queue):
+    for monitor_id, _, _ in active_targets():
+        # Only one waiting or running job per monitor. The key expires,
+        # so a job lost by a crashed worker is queued again later.
+        if queue.set(f"pending:{monitor_id}", 1, nx=True, ex=120):
+            queue.lpush("jobs", monitor_id)
+
+
+def consume_once(queue):
+    job = queue.brpop("jobs", timeout=5)
+    if not job:
+        return
+    monitor_id = int(job[1])
+    try:
+        check_one(monitor_id)
+    finally:
+        queue.delete(f"pending:{monitor_id}")
+
+
+def forever(step, pause=0):
+    while True:
+        try:
+            step()
+        except Exception as exc:
+            print("Worker error:", exc, flush=True)
+            time.sleep(5)
+        time.sleep(pause)
 
 
 if __name__ == "__main__":
-    SQLModel.metadata.create_all(engine)
-    while True:
-        try:
-            run_once()
-        except Exception as exc:
-            print("Check round failed:", exc)
-        time.sleep(60)
+    role = sys.argv[1] if len(sys.argv) > 1 else "standalone"
+    if role == "standalone":
+        SQLModel.metadata.create_all(engine)
+        forever(run_once, pause=60)
+    else:
+        import redis
+
+        queue = redis.from_url(os.environ["REDIS_URL"])
+        if role == "scheduler":
+            forever(lambda: schedule_once(queue), pause=60)
+        else:
+            forever(lambda: consume_once(queue))

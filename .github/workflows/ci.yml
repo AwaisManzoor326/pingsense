@@ -25,3 +25,16 @@ jobs:
           node-version: "lts/*"
       - run: npm ci
       - run: npm run build
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker compose up -d --build
+      - run: curl --retry 30 --retry-delay 2 --retry-all-errors -f http://localhost:8080/monitors
+      - run: |
+          curl -f -X POST http://localhost:8080/monitors -H "Content-Type: application/json" -d '{"name":"ci","url":"https://example.com"}'
+          sleep 90
+          curl -f http://localhost:8080/monitors/1/checks | grep '"status_code":200'
+      - if: always()
+        run: docker compose logs --tail=50

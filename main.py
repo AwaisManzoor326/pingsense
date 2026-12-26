@@ -7,10 +7,9 @@ from pydantic import BaseModel, HttpUrl
 from pydantic import Field as InputField
 from sqlmodel import Field, Session, SQLModel, create_engine, select
 
-engine = create_engine(
-    os.getenv("DATABASE_URL", "sqlite:///pingsense.db"),
-    connect_args={"check_same_thread": False}
-)
+DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///pingsense.db")
+connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
+engine = create_engine(DATABASE_URL, connect_args=connect_args)
 
 
 def now():
@@ -94,6 +93,7 @@ def delete_monitor(monitor_id: int):
         for table in (Check, Incident, MonitorLimit):
             for row in session.exec(select(table).where(table.monitor_id == monitor_id)):
                 session.delete(row)
+        session.flush()  # child rows must go first
         session.delete(monitor)
         session.commit()
 
